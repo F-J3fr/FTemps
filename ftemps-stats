@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# FTemps: CPU, RAM and GPU readings for the bar widget, as one JSON line.
+# Each run compares /proc/stat with the last one to get CPU usage.
+state=${XDG_RUNTIME_DIR:-/tmp}/ftemps-$UID
+
+# CPU usage from /proc/stat delta since the last run
+read -r _ u n s i w q sq st _ < /proc/stat
+total=$((u+n+s+i+w+q+sq+st)); idle=$((i+w))
+if [[ -f $state ]]; then read -r pt pi < "$state"; else pt=0 pi=0; fi
+echo "$total $idle" > "$state"
+dt=$((total-pt)); di=$((idle-pi))
+cpu=$(( dt > 0 ? (100*(dt-di))/dt : 0 ))
+cpu_mhz=$(awk '/^cpu MHz/{s+=$4;n++}END{printf "%d", n?s/n:0}' /proc/cpuinfo)
+read -r l1 l5 l15 _ < /proc/loadavg
+cores=$(nproc)
+
+# CPU temp + per-core max (coretemp/k10temp, fall back to acpitz)
+cpu_temp=0 core_max=0
+for h in /sys/class/hwmon/hwmon*; do
+  n=$(<"$h/name")
+  if [[ $n == coretemp || $n == k10temp ]]; then
+    cpu_temp=$(( $(<"$h/temp1_input")/1000 ))
+    core_max=$(cat "$h"/temp*_input | sort -n | tail -1); core_max=$((core_max/1000))
+    break
+  fi
+done
+if (( cpu_temp == 0 )); then
+  for h in /sys/class/hwmon/hwmon*; do
+    [[ $(<"$h/name") == acpitz ]] && cpu_temp=$(( $(<"$h/temp1_input")/1000 )) && core_max=$cpu_temp && break
+  done
+fi
+fans=$(cat /sys/class/hwmon/hwmon*/fan*_input 2>/dev/null | awk '$1>0{printf "%s%d", (n++?",":""), $1}')
+
+# RAM + swap (KiB)
+read -r mt ma st_ sf < <(awk '/^MemTotal/{t=$2}/^MemAvailable/{a=$2}/^SwapTotal/{s=$2}/^SwapFree/{f=$2}END{print t,a,s,f}' /proc/meminfo)
+ram=$(( 100*(mt-ma)/mt ))
+
+# NVIDIA — only queried when awake, so polling never wakes a sleeping dGPU
+gpu_state=none gpu=0 gpu_temp=0 vram_used=0 vram_total=0 gpu_power=0 gpu_name=""
+nv=""
+for v in /sys/bus/pci/devices/*/vendor; do
+  d=${v%/vendor}
+  [[ $(<"$v") == 0x10de && $(<"$d/class") == 0x03* ]] && nv=$d && break
+done
+if [[ -n $nv ]]; then
+  gpu_state=off
+  if [[ $(<"$nv/power/runtime_status") == active ]] && command -v nvidia-smi >/dev/null; then
+    IFS=',' read -r gu gt gm gmt gp gn < <(nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,name --format=csv,noheader,nounits 2>/dev/null)
+    if [[ -n $gu ]]; then
+      gpu_state=on gpu=${gu// /} gpu_temp=${gt// /} vram_used=${gm// /} vram_total=${gmt// /}
+      gpu_power=$(awk -v p="$gp" 'BEGIN{printf "%.1f", p+0}')
+      gpu_name=$(sed 's/^ *//; s/[^A-Za-z0-9 ./()-]//g' <<<"$gn")
+    fi
+  fi
+fi
+igpu_mhz=0
+for c in /sys/class/drm/card*/gt_cur_freq_mhz; do [[ -r $c ]] && igpu_mhz=$(<"$c") && break; done
+
+printf '{"cpu":%d,"cpuTemp":%d,"coreMax":%d,"cpuMhz":%d,"load":"%s %s %s","cores":%d,"fans":"%s",' \
+  "$cpu" "$cpu_temp" "$core_max" "$cpu_mhz" "$l1" "$l5" "$l15" "$cores" "$fans"
+printf '"ram":%d,"ramUsedKb":%d,"ramTotalKb":%d,"swapUsedKb":%d,"swapTotalKb":%d,' \
+  "$ram" "$((mt-ma))" "$mt" "$((st_-sf))" "$st_"
+printf '"gpuState":"%s","gpu":%d,"gpuTemp":%d,"vramUsed":%d,"vramTotal":%d,"gpuPower":%s,"gpuName":"%s","igpuMhz":%d}\n' \
+  "$gpu_state" "$gpu" "$gpu_temp" "$vram_used" "$vram_total" "$gpu_power" "$gpu_name" "$igpu_mhz"

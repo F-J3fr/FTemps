@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "id": "ftemps.stats",
+  "name": "FTemps",
+  "version": "0.1.0",
+  "author": "Faisal Jaafar",
+  "license": "MIT",
+  "description": "CPU, RAM and GPU load and temperatures in the Omarchy bar, tinted as they run warm or hot.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Widget.qml"
+  },
+  "barWidget": {
+    "displayName": "FTemps",
+    "description": "CPU, RAM and GPU load and temperatures, with details on hover.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "left",
+    "defaults": {
+      "interval": 3,
+      "onClick": "omarchy-launch-or-focus-tui btop"
+    },
+    "schema": [
+      {
+        "key": "interval",
+        "type": "integer",
+        "label": "Seconds between readings",
+        "defaultValue": 3
+      },
+      {
+        "key": "onClick",
+        "type": "string",
+        "label": "Command to run when clicked",
+        "defaultValue": "omarchy-launch-or-focus-tui btop"
+      }
+    ]
+  }
+}
